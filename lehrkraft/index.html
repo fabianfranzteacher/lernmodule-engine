@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lernmodule · Auswertung für Lehrkräfte</title>
+<style>
+:root{--bg:#f4f3ef;--s:#fff;--ink:#1c2230;--mut:#5d6370;--line:#dcd8ce;--acc:#23395b;--ok:#1e7a46;--warn:#9a6700;--bad:#b3261e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:1300px;margin:0 auto;padding:18px}
+h1{font:700 28px/1.2 Georgia,serif;margin:6px 0}h2{font:700 20px/1.2 Georgia,serif;margin:22px 0 8px}
+.card{background:var(--s);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}
+.drop{display:block;border:3px dashed var(--line);border-radius:14px;padding:34px;text-align:center;background:var(--s);cursor:pointer;transition:.2s}
+.drop.on{border-color:var(--acc);background:#eef2f8}
+.btn{display:inline-flex;align-items:center;gap:6px;border:2px solid var(--acc);background:var(--acc);color:#fff;border-radius:10px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+.btn.g{background:transparent;color:var(--acc)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.mut{color:var(--mut)}.small{font-size:13px}
+.tabs{display:flex;gap:6px;margin:14px 0}.tab{border:2px solid var(--line);background:var(--s);border-radius:10px;padding:7px 14px;cursor:pointer;font-weight:600}.tab.on{border-color:var(--acc);background:#eef2f8}
+.scroll{overflow:auto;max-height:72vh;border:1px solid var(--line);border-radius:10px;background:var(--s)}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap}
+th{position:sticky;top:0;background:#efede6;z-index:1;cursor:pointer}
+td.name{position:sticky;left:0;background:var(--s);font-weight:600;cursor:pointer;text-decoration:underline dotted}
+.st3{color:#8E2C1F;font-weight:700}.st2{color:var(--acc);font-weight:700}.st1{color:#5E6E14;font-weight:700}.st0{color:#bbb}
+.pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700}
+.p-bad{background:#fbe3e1;color:var(--bad)}.p-warn{background:#fdf0d5;color:var(--warn)}.p-ok{background:#ddf1e5;color:var(--ok)}
+.bar{height:10px;background:#eee;border-radius:5px;overflow:hidden;min-width:120px}.bar i{display:block;height:100%;background:var(--bad)}
+pre.txt{white-space:pre-wrap;font:15px/1.55 Georgia,serif;background:#fffef9;border:1px solid var(--line);border-radius:8px;padding:12px}
+dialog{max-width:900px;width:94vw;border:0;border-radius:14px;padding:0}dialog .in{padding:18px;max-height:85vh;overflow:auto}
+@media print{.noprint{display:none!important}.scroll{max-height:none;overflow:visible}th{position:static}}
+</style></head>
+<body><div class="wrap">
+<div class="mut small">Lernmodule-Engine · Lehrkraft</div>
+<h1>Auswertung der Lernnachweise</h1>
+<p class="mut">PDFs der Schüler*innen hier ablegen (z. B. alle Abgaben aus einer Teams-Aufgabe als ZIP entpacken und markieren). <b>Alles bleibt lokal in diesem Browser</b> – es werden keine Daten hochgeladen oder gespeichert.</p>
+<label class="drop noprint" id="drop"><input type="file" id="files" accept="application/pdf,.pdf" multiple hidden><b>📂 PDFs auswählen oder hierher ziehen</b><div class="mut small">Mehrere Dateien gleichzeitig möglich. Mehrere Nachweise derselben Person werden zusammengeführt (jeweils das beste Ergebnis).</div></label>
+<div id="msg" class="small mut" style="margin-top:8px"></div>
+<div id="out"></div>
+<dialog id="dlg"><div class="in" id="dlgin"></div></dialog>
+</div>
+<script>
+"use strict";
+var DB = {}; // mod -> {meta, people:{key:{...}}}
+var CUR = null, TAB = "class", SORT = { k: "name", d: 1 };
+var SK = { reading: "Lesen", listening: "Hören", writing: "Schreiben", speaking: "Sprechen", vocab: "Wortschatz", grammar: "Grammatik", mediation: "Sprachmittlung", language: "Sprache" };
+function $(s) { return document.querySelector(s); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function unb64(s) { return decodeURIComponent(escape(atob(s))); }
+function key(p) { return String(p.name || "").toLowerCase().replace(/\s+/g, " ").trim() + "|" + String(p.cls || "").toLowerCase().replace(/\s+/g, ""); }
+function stars(n) { return n ? "★".repeat(n) : "–"; }
+
+var drop = $("#drop");
+["dragenter", "dragover"].forEach(function (e) { drop.addEventListener(e, function (ev) { ev.preventDefault(); drop.classList.add("on"); }); });
+["dragleave", "drop"].forEach(function (e) { drop.addEventListener(e, function (ev) { ev.preventDefault(); drop.classList.remove("on"); }); });
+drop.addEventListener("drop", function (ev) { load(ev.dataTransfer.files); });
+$("#files").addEventListener("change", function () { load(this.files); this.value = ""; });
+
+function load(files) {
+  var arr = Array.prototype.slice.call(files), done = 0, ok = 0, bad = [];
+  arr.forEach(function (f) {
+    var r = new FileReader();
+    r.onload = function () {
+      var txt = new TextDecoder("latin1").decode(new Uint8Array(r.result)), m = txt.match(/LMDATA1:([A-Za-z0-9+\/=]+):END/);
+      if (!m) bad.push(f.name); else { try { merge(JSON.parse(unb64(m[1]))); ok++; } catch (e) { bad.push(f.name); } }
+      if (++done === arr.length) { $("#msg").innerHTML = ok + " Nachweis(e) eingelesen" + (bad.length ? " · <b>ohne Moduldaten:</b> " + bad.map(esc).join(", ") : ""); if (!CUR) CUR = Object.keys(DB)[0]; draw(); }
+    };
+    r.readAsArrayBuffer(f);
+  });
+}
+function merge(p) {
+  var mod = DB[p.mod] || (DB[p.mod] = { meta: { id: p.mod, title: p.title, subject: p.subject, grade: p.grade, unit: p.unit, pass: p.pass, stations: p.st.map(function (s) { return { id: s.id, title: s.title, skill: s.skill }; }) }, people: {} });
+  var k = key(p), o = mod.people[k];
+  if (!o || p.date > o.date) { var keep = o; mod.people[k] = JSON.parse(JSON.stringify(p)); mod.people[k].files = (keep ? keep.files : 0) + 1;
+    if (keep) { mod.people[k].st.forEach(function (s, i) { var q = keep.st[i]; if (q && q.best > s.best) s.best = q.best; }); } }
+  else { o.files++; o.st.forEach(function (s, i) { var q = p.st[i]; if (q && q.best > s.best) s.best = q.best; }); }
+}
+function people() {
+  var ps = Object.keys(DB[CUR].people).map(function (k) { return DB[CUR].people[k]; });
+  ps.sort(function (a, b) { var x, y; if (SORT.k === "name") { x = a.name.toLowerCase(); y = b.name.toLowerCase(); } else if (SORT.k === "act") { x = a.act; y = b.act; } else if (SORT.k === "sum") { x = sum(a); y = sum(b); } else { var i = +SORT.k; x = a.st[i].best; y = b.st[i].best; } return x < y ? -SORT.d : x > y ? SORT.d : 0; });
+  return ps;
+}
+function sum(p) { return p.st.reduce(function (n, s) { return n + (s.best || 0); }, 0); }
+function bestCheck(s) { var b = null; Object.keys(s.lv || {}).forEach(function (l) { (s.lv[l].checks || []).forEach(function (c) { if (b == null || c > b) b = c; }); }); return b; }
+function cell(s) {
+  var c = bestCheck(s), cb = (s.cb || []).some(function (x) { return x.p; });
+  var extra = s.skill === "writing" ? Object.keys(s.lv).map(function (l) { return s.lv[l].words + " W."; }).join("/") : s.skill === "speaking" ? Object.keys(s.lv).map(function (l) { return s.lv[l].rounds + " R."; }).join("/") : (c != null ? c + " %" : "");
+  return '<span class="st' + s.best + '">' + stars(s.best) + "</span> <span class=\"mut small\">" + extra + (cb ? " ∞" : "") + "</span>";
+}
+function draw() {
+  if (!CUR) return;
+  var mods = Object.keys(DB), D = DB[CUR], ps = people(), h = "";
+  h += '<div class="card"><div class="row" style="justify-content:space-between"><div><b>' + esc(D.meta.title) + '</b> <span class="mut">' + esc([D.meta.subject, D.meta.grade && "Jg. " + D.meta.grade, D.meta.unit].filter(Boolean).join(" · ")) + " · " + ps.length + " Schüler*innen · Bestehensgrenze " + D.meta.pass + ' %</span></div><div class="row noprint">' +
+    (mods.length > 1 ? '<select id="modsel">' + mods.map(function (m) { return '<option value="' + esc(m) + '"' + (m === CUR ? " selected" : "") + ">" + esc(DB[m].meta.title) + "</option>"; }).join("") + "</select>" : "") +
+    '<button class="btn g" id="csv">⬇ CSV</button><button class="btn g" onclick="print()">🖨 Drucken</button></div></div></div>';
+  h += '<div class="tabs noprint">' + [["class", "Klassenübersicht"], ["diag", "Diagnose"], ["write", "Schreibprodukte"], ["self", "Selbsteinschätzung"]].map(function (t) { return '<button class="tab' + (TAB === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + t[1] + "</button>"; }).join("") + "</div>";
+  if (TAB === "class") {
+    h += '<div class="scroll"><table><thead><tr><th data-s="name">Name ↕</th><th>Kl.</th><th data-s="act">Zeit ↕</th><th data-s="sum">Σ ↕</th>' + D.meta.stations.map(function (s, i) { return '<th data-s="' + i + '" title="' + esc(SK[s.skill] || s.skill) + '">' + esc(s.title) + '<div class="mut small">' + esc(SK[s.skill] || "") + "</div></th>"; }).join("") + "<th>Letzter Nachweis</th><th>Code</th></tr></thead><tbody>";
+    ps.forEach(function (p, n) { h += '<tr><td class="name" data-p="' + n + '">' + esc(p.name) + "</td><td>" + esc(p.cls) + "</td><td>" + p.act + " min</td><td>" + sum(p) + "</td>" + p.st.map(function (s) { return "<td>" + cell(s) + "</td>"; }).join("") + "<td>" + new Date(p.date).toLocaleString("de-DE") + (p.files > 1 ? ' <span class="mut small">(' + p.files + " PDFs)</span>" : "") + "</td><td class=small>" + esc(p.code) + "</td></tr>"; });
+    // Stationsquote
+    h += '<tr><td class="name" style="text-decoration:none">Bestanden</td><td></td><td></td><td></td>' + D.meta.stations.map(function (s, i) { var n = ps.filter(function (p) { return p.st[i].best > 0; }).length; return "<td><b>" + n + "/" + ps.length + "</b></td>"; }).join("") + "<td></td><td></td></tr>";
+    h += '</tbody></table></div><p class="small mut">★ = höchste bestandene Stufe · % = bester Check · W. = Wörter · R. = Sprechrunden · ∞ = Comeback-Check nach Pause bestanden. Klick auf einen Namen öffnet die Details.</p>';
+  }
+  if (TAB === "diag") {
+    var agg = {};
+    ps.forEach(function (p) { (p.tags || []).forEach(function (t) { var a = agg[t.t] || (agg[t.t] = { label: t.label, n: 0, w: 0, need: [] }); a.n += t.n; a.w += t.w; if (t.n >= 3 && t.w / t.n >= 0.34) a.need.push(p.name); }); });
+    var rows = Object.keys(agg).map(function (k) { return agg[k]; }).sort(function (a, b) { return b.w / b.n - a.w / a.n; });
+    h += '<div class="card"><p class="mut small">Fehlerquote je Teilkompetenz über alle Übungs- und Check-Versuche der Lerngruppe. „Förderbedarf“ = mind. 3 Versuche und mind. 34 % Fehler bei der einzelnen Person. Grundlage für Wiederholung im Plenum oder gezielte Gruppen.</p><table><thead><tr><th>Teilkompetenz</th><th>Versuche</th><th>Fehlerquote</th><th></th><th>Förderbedarf bei</th></tr></thead><tbody>' +
+      rows.map(function (a) { var q = Math.round(a.w / a.n * 100); return "<tr><td>" + esc(a.label) + "</td><td>" + a.n + "</td><td>" + q + ' %</td><td><div class="bar"><i style="width:' + q + '%"></i></div></td><td style="white-space:normal">' + (a.need.length ? '<span class="pill p-bad">' + a.need.length + "</span> " + a.need.map(esc).join(", ") : '<span class="pill p-ok">–</span>') + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  if (TAB === "write") {
+    ps.forEach(function (p) { (p.writing || []).forEach(function (w) { h += '<div class="card"><b>' + esc(p.name) + "</b> · " + esc(w.title) + " " + stars(w.lv) + " · " + w.words + " Wörter" + (w.done ? "" : ' <span class="pill p-warn">nicht abgegeben</span>') + (w.ind && w.ind.length ? '<div class="small mut">Strukturen: ' + w.ind.map(function (r) { return esc(r.label) + " ×" + r.n; }).join(", ") + "</div>" : "") + '<pre class="txt">' + esc(w.text) + "</pre></div>"; }); });
+    if (!ps.some(function (p) { return (p.writing || []).length; })) h += '<p class="mut">Noch keine Schreibprodukte.</p>';
+  }
+  if (TAB === "self") {
+    var cd = ps[0] && ps[0].cando || [];
+    h += '<div class="scroll"><table><thead><tr><th>Name</th>' + cd.map(function (c) { return '<th style="white-space:normal;min-width:150px">' + esc(c.text) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+      ps.map(function (p) { return "<tr><td class=name>" + esc(p.name) + "</td>" + (p.cando || []).map(function (c) { var ev = c.ev.length ? Math.round(c.ev.filter(Boolean).length / c.ev.length * 2) : null; var s = c.self; var flag = s != null && ev != null && Math.abs(s - ev) >= 2 ? (s > ev ? '<span class="pill p-warn">überschätzt?</span>' : '<span class="pill p-warn">unterschätzt?</span>') : ""; return "<td>" + (s == null ? "–" : ["🌱 noch nicht", "🌿 teilweise", "🌳 ja"][s]) + '<div class="small mut">Nachweis: ' + (c.ev.map(stars).join(" ") || "–") + "</div>" + flag + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table></div><p class='small mut'>Selbsteinschätzung vs. bestandene Stationen. Große Abweichungen sind ein Gesprächsanlass.</p>";
+  }
+  $("#out").innerHTML = h;
+  var ms = $("#modsel"); if (ms) ms.onchange = function () { CUR = this.value; draw(); };
+  document.querySelectorAll("[data-tab]").forEach(function (b) { b.onclick = function () { TAB = b.dataset.tab; draw(); }; });
+  document.querySelectorAll("th[data-s]").forEach(function (t) { t.onclick = function () { var k = t.dataset.s; SORT = { k: k, d: SORT.k === k ? -SORT.d : (k === "name" ? 1 : -1) }; draw(); }; });
+  document.querySelectorAll("[data-p]").forEach(function (t) { t.onclick = function () { detail(ps[+t.dataset.p]); }; });
+  $("#csv").onclick = csv;
+}
+function detail(p) {
+  var h = '<div class="row" style="justify-content:space-between"><h2 style="margin:0">' + esc(p.name) + " · " + esc(p.cls) + '</h2><button class="btn g" onclick="document.getElementById(\'dlg\').close()">Schließen</button></div><p class="mut small">Aktive Lernzeit ' + p.act + " min · seit " + new Date(p.start).toLocaleDateString("de-DE") + " · Code " + esc(p.code) + "</p>";
+  h += "<h2>Stationen</h2><table><tr><th>Station</th><th>Stufe</th><th>Verlauf</th></tr>" + p.st.map(function (s) { return "<tr><td>" + esc(s.title) + "</td><td>" + cell(s) + '</td><td style="white-space:normal">' + Object.keys(s.lv).map(function (l) { var z = s.lv[l]; return stars(+l) + ": " + (s.skill === "writing" ? (z.done ? "abgegeben" : "Entwurf") + ", " + z.words + " W., " + z.versions + " Fassung(en)" : s.skill === "speaking" ? z.rounds + " Runden" + (z.partner ? ", mit Partner" : "") + ", Checkliste " + z.ticks + "/" + z.nTicks : "Üben " + z.solved + "/" + z.n + ", " + z.att + " Prüfungen, " + z.solShown + " Lösungen angesehen, Hilfe " + z.help + "×, Checks: " + (z.checks.join(" / ") || "–")); }).join("<br>") + "</td></tr>"; }).join("") + "</table>";
+  var weak = (p.tags || []).filter(function (t) { return t.n >= 3 && t.w / t.n >= 0.34; });
+  if (weak.length) h += "<h2>Förderbedarf</h2><p>" + weak.map(function (t) { return '<span class="pill p-bad">' + esc(t.label) + " " + Math.round(t.w / t.n * 100) + " %</span>"; }).join(" ") + "</p>";
+  (p.writing || []).forEach(function (w) { h += "<h2>" + esc(w.title) + " " + stars(w.lv) + '</h2><pre class="txt">' + esc(w.text) + "</pre>"; });
+  (p.speaking || []).forEach(function (s) { h += "<h2>" + esc(s.title) + " " + stars(s.lv) + "</h2><p>" + s.rounds + "/" + s.nRounds + " Runden · abgehakt: " + esc(s.ticks.join(" | ") || "–") + (s.open.length ? "<br><b>offen:</b> " + esc(s.open.join(" | ")) : "") + "</p>"; });
+  if (p.refl && (p.refl.good || p.refl.next)) h += "<h2>Reflexion</h2><p>" + esc(p.refl.good) + "<br><b>Nächstes Ziel:</b> " + esc(p.refl.next) + "</p>";
+  $("#dlgin").innerHTML = h; $("#dlg").showModal();
+}
+function csv() {
+  var D = DB[CUR], ps = people(), rows = [["Name", "Klasse", "Modul", "Station", "Bereich", "Stufe", "Bester Check %", "Comeback", "Übungsprüfungen", "Lösungen angesehen", "Hilfe genutzt", "Wörter", "Sprechrunden", "Aktive Zeit min", "Letzter Nachweis"]];
+  ps.forEach(function (p) { p.st.forEach(function (s) { var lv = Object.keys(s.lv).map(function (l) { return s.lv[l]; }); function tot(k) { return lv.reduce(function (n, z) { return n + (z[k] || 0); }, 0); }
+    rows.push([p.name, p.cls, D.meta.id, s.title, SK[s.skill] || s.skill, s.best, bestCheck(s) == null ? "" : bestCheck(s), (s.cb || []).some(function (x) { return x.p; }) ? "ja" : "", tot("att"), tot("solShown"), tot("help"), tot("words") || "", tot("rounds") || "", p.act, p.date.slice(0, 16).replace("T", " ")]); }); });
+  var txt = "﻿" + rows.map(function (r) { return r.map(function (c) { c = String(c == null ? "" : c); return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(";"); }).join("\r\n");
+  var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/csv;charset=utf-8" })); a.download = "Auswertung_" + D.meta.id + "_" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
+}
+</script>
+</body></html>
